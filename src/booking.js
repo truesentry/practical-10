@@ -26,8 +26,7 @@ export class BookingService {
 
   move(id, newSlot) {
     const booking = this.#requireActive(id);
-    if (booking.slot === newSlot) return { ...booking };
-    if (this.#isOccupied(newSlot)) throw new Error('Slot occupied');
+    if (this.#isOccupied(newSlot, id)) throw new Error('Slot occupied');
     booking.slot = newSlot;
     return { ...booking };
   }
@@ -49,8 +48,8 @@ export class BookingService {
     return [...this.#bookings.values()].filter(booking => booking.active);
   }
 
-  #isOccupied(slot) {
-    return this.#activeBookings().some(booking => booking.slot === slot);
+  #isOccupied(slot, excludingId) {
+    return this.#activeBookings().some(booking => booking.id !== excludingId && booking.slot === slot);
   }
 
   #requireActive(id) {
