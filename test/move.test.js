@@ -9,3 +9,10 @@ test('move | transfers the booking and releases the old slot', () => {
   assert.equal(service.book('Oleh', 1000).slot, 1000);
 });
 
+test('move | rejects a slot occupied by another booking', () => {
+  const service = new BookingService();
+  const { id } = service.book('Anna', 1000);
+  service.book('Oleh', 2000);
+  assert.throws(() => service.move(id, 2000), /Slot occupied/);
+});
+
