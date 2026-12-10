@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - run: npm ci --offline --no-audit
       - run: node scripts/lint.mjs
       - name: Unit tests and coverage thresholds
@@ -23,7 +25,15 @@ jobs:
         run: |
           mkdir -p reports
           set -o pipefail
-          node --test --experimental-test-coverage             --test-coverage-include='src/booking.js'             --test-coverage-include='src/price.js'             --test-coverage-lines=95 --test-coverage-branches=85             --test-name-pattern='^(?!integration[ |])'             test/*.test.js | tee reports/unit.tap
+          node --test --experimental-test-coverage \
+            --test-coverage-include='src/booking.js' \
+            --test-coverage-include='src/price.js' \
+            --test-coverage-lines=95 --test-coverage-branches=85 \
+            --test-name-pattern='^(?!integration[ |])' \
+            test/*.test.js | tee reports/unit.tap
+      - name: Extract the text coverage report
+        if: ${{ !cancelled() }}
+        run: |
           sed -n '/start of coverage report/,/end of coverage report/p' reports/unit.tap > reports/coverage.txt
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -61,6 +71,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - run: npm ci --offline --no-audit
       - name: Exercise the repository secret safely
         if: github.event_name == 'push'
