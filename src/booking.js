@@ -26,6 +26,7 @@ export class BookingService {
 
   move(id, newSlot) {
     const booking = this.#requireActive(id);
+    if (booking.slot === newSlot) return { ...booking };
     if (this.#isOccupied(newSlot)) throw new Error('Slot occupied');
     booking.slot = newSlot;
     return { ...booking };
