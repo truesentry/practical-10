@@ -7,11 +7,23 @@ start() {
   docker run -d --name "$name" -p 127.0.0.1::8080 \
     --mount "type=bind,src=$flags,dst=/config,readonly" \
     -e "APP_ENV=$environment" -e "LOG_LEVEL=$level" -e "DEMO_FAIL_HEALTH=$fail_health" "$ref" >/dev/null
+  container_name=$name
   url="http://$(docker port "$name" 8080/tcp)"
 }
 
 check_health() {
-  curl --fail --silent --show-error --retry 12 --retry-connrefused --retry-delay 1 --max-time 2 "$url/health"
+  local body
+  for _ in {1..20}; do
+    if body=$(curl --fail --silent --max-time 2 "$url/health"); then
+      printf '%s\n' "$body"
+      return
+    fi
+    sleep .5
+  done
+  printf 'Health endpoint never became ready: %s\n' "$url" >&2
+  docker ps -a >&2
+  docker logs "$container_name" >&2 || true
+  return 1
 }
 
 case "$1" in
