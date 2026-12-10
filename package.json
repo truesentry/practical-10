@@ -1,0 +1,14 @@
+{
+  "name": "practical-10-booking",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/booking.js",
+  "engines": {"node": "24.21.0", "npm": "11.19.0"},
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test --test-reporter=spec",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include='src/*.js'",
+    "build": "npm ci --offline && npm test && npm pack --quiet"
+  }
+}
