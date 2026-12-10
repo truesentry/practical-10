@@ -1,0 +1,20 @@
+name: Booking CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+      - run: npm ci --offline --no-audit
+      - run: node --test --test-reporter=spec --test-name-pattern='^(?!integration[ |])' test/*.test.js
