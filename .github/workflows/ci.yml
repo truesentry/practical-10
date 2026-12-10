@@ -8,6 +8,18 @@ on:
 permissions:
   contents: read
 jobs:
+  static:
+    name: Static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --offline --no-audit
+      - run: node scripts/lint.mjs
   unit:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -16,5 +28,91 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - run: npm ci --offline --no-audit
-      - run: node --test --test-reporter=spec --test-name-pattern='^(?!integration[ |])' test/*.test.js
+      - name: Unit tests and coverage thresholds
+        shell: bash
+        run: |
+          mkdir -p reports
+          set -o pipefail
+          node --test --experimental-test-coverage \
+            --test-coverage-include='src/booking.js' \
+            --test-coverage-include='src/price.js' \
+            --test-coverage-lines=95 --test-coverage-branches=85 \
+            --test-name-pattern='^(?!integration[ |])' \
+            test/*.test.js | tee reports/unit.tap
+      - name: Extract the text coverage report
+        if: ${{ !cancelled() }}
+        run: |
+          sed -n '/start of coverage report/,/end of coverage report/p' reports/unit.tap > reports/coverage.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: test-and-coverage-${{ github.sha }}
+          path: reports/
+  integration-security:
+    name: Integration and security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --offline --no-audit
+      - name: Integration test
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p reports
+          pattern='^integration(?! full)'
+          if [[ "$EVENT_NAME" == push ]]; then
+            pattern='^integration'
+          fi
+          node --test --test-name-pattern="$pattern" test/notification.test.js | tee reports/integration.tap
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: integration-${{ github.sha }}
+          path: reports/integration.tap
+      - name: Dependency vulnerability audit
+        run: npm audit --audit-level=high --fetch-retries=1
+  quality-gate:
+    name: CI quality gate
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: [static, unit, integration-security]
+    steps:
+      - name: Require all checks to pass
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false
+  package:
+    name: Versioned package
+    needs: quality-gate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --offline --no-audit
+      - name: Exercise the repository secret safely
+        if: github.event_name == 'push'
+        env:
+          CI_DEMO_SECRET: ${{ secrets.CI_DEMO_SECRET }}
+        run: |
+          test -n "$CI_DEMO_SECRET"
+          echo 'CI_DEMO_SECRET is configured; its value was not printed.'
+      - run: npm pack --quiet
+      - uses: actions/upload-artifact@v4
+        with:
+          name: booking-package-${{ github.sha }}
+          path: '*.tgz'
+          if-no-files-found: error
