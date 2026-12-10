@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
-    name: Unit tests
+  checks:
+    name: Serial checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,4 +17,61 @@ jobs:
         with:
           node-version: '24.21.0'
       - run: npm ci --offline --no-audit
-      - run: node --test --test-reporter=spec --test-name-pattern='^(?!integration[ |])' test/*.test.js
+      - run: node scripts/lint.mjs
+      - name: Unit tests and coverage thresholds
+        shell: bash
+        run: |
+          mkdir -p reports
+          set -o pipefail
+          node --test --experimental-test-coverage             --test-coverage-include='src/booking.js'             --test-coverage-include='src/price.js'             --test-coverage-lines=95 --test-coverage-branches=85             --test-name-pattern='^(?!integration[ |])'             test/*.test.js | tee reports/unit.tap
+          sed -n '/start of coverage report/,/end of coverage report/p' reports/unit.tap > reports/coverage.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: test-and-coverage-${{ github.sha }}
+          path: reports/
+      - name: Integration test
+        run: |
+          mkdir -p reports
+          node --test --test-name-pattern='^integration' test/notification.test.js | tee reports/integration.tap
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: integration-${{ github.sha }}
+          path: reports/integration.tap
+      - name: Dependency vulnerability audit
+        run: npm audit --audit-level=high --fetch-retries=1
+  quality-gate:
+    name: CI quality gate
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: [checks]
+    steps:
+      - name: Require all checks to pass
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false
+  package:
+    name: Versioned package
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+      - run: npm ci --offline --no-audit
+      - name: Exercise the repository secret safely
+        if: github.event_name == 'push'
+        env:
+          CI_DEMO_SECRET: ${{ secrets.CI_DEMO_SECRET }}
+        run: |
+          test -n "$CI_DEMO_SECRET"
+          echo 'CI_DEMO_SECRET is configured; its value was not printed.'
+      - run: npm pack --quiet
+      - uses: actions/upload-artifact@v4
+        with:
+          name: booking-package-${{ github.sha }}
+          path: '*.tgz'
+          if-no-files-found: error
