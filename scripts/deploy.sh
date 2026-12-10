@@ -24,6 +24,9 @@ case "$1" in
     check_health
     printf 'Image ID: '
     docker inspect --format '{{.Image}}' booking-stage
+    printf 'Container before flag changes: '
+    docker inspect --format '{{.Id}}' booking-stage
+    docker exec booking-stage printenv APP_ENV LOG_LEVEL
     printf 'Runtime user: '
     docker exec booking-stage id
     printf 'Flag off: '
@@ -74,6 +77,7 @@ case "$1" in
       start booking-prod "$image" production error "$flags"
       check_health
     fi
+    docker exec booking-prod printenv APP_ENV LOG_LEVEL
     printf 'Deployed image ID: '
     docker inspect --format '{{.Image}}' booking-prod
     printf 'Deployed reference: '
