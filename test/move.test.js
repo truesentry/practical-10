@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BookingService } from '../src/booking.js';
+
+test('move | transfers the booking and releases the old slot', () => {
+  const service = new BookingService();
+  const { id } = service.book('Anna', 1000);
+  assert.equal(service.move(id, 2000).slot, 2000);
+  assert.equal(service.book('Oleh', 1000).slot, 1000);
+});
+
