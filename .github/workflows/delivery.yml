@@ -1,0 +1,149 @@
+name: Booking Delivery
+on:
+  workflow_run:
+    workflows: [Booking CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      staging_run:
+        description: Successful Booking Delivery staging run ID
+        required: true
+        type: string
+      mode:
+        description: Production simulation mode
+        type: choice
+        options: [promote, rollback]
+        default: promote
+      baseline_run:
+        description: Successful staging run ID for the rollback target
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  staging:
+    name: Publish image and deploy staging
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Build, compare and publish images
+        id: image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sha=$(git rev-parse HEAD)
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          docker build --build-arg "APP_VERSION=$version" -f Dockerfile.baseline -t booking-baseline .
+          docker build --build-arg "APP_VERSION=$version" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$sha" \
+            --label "org.opencontainers.image.version=$version" \
+            -t "$image:$sha" .
+          {
+            docker image inspect booking-baseline --format 'Before bytes: {{.Size}}'
+            docker image inspect "$image:$sha" --format 'After bytes: {{.Size}}'
+            docker image inspect "$image:$sha" --format 'User: {{.Config.User}}'
+            docker history "$image:$sha" --no-trunc --format '{{.CreatedBy}}'
+            docker run --rm --entrypoint sh "$image:$sha" -c 'ls -a /app; ls /app/src'
+          } | tee reports/image.txt
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$image:$sha" "$image:$version"
+          docker push "$image:$sha" | tee reports/publish.txt
+          docker push "$image:$version" | tee -a reports/publish.txt
+          digest=$(awk '/digest: sha256:/{ print $3 }' reports/publish.txt | sort -u)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ref=$image@$digest" >> "$GITHUB_OUTPUT"
+          jq -n --arg ref "$image@$digest" --arg sha "$sha" --arg version "$version" \
+            '{ref:$ref,sha:$sha,version:$version}' > reports/image.json
+      - name: Deploy the published digest to staging
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          set -o pipefail
+          docker pull "$IMAGE"
+          bash scripts/deploy.sh staging "$IMAGE" | tee reports/staging.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-staging
+          path: reports/
+          if-no-files-found: error
+  production:
+    name: Manually deploy or demonstrate rollback
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locate the verified image
+        id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.staging_run }}
+          BASELINE: ${{ inputs.baseline_run }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          get_ref() {
+            local run=$1 folder=$2 meta workflow_id
+            [[ "$run" =~ ^[0-9]+$ ]]
+            workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/delivery.yml" --jq .id)
+            meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
+            jq -e --arg id "$workflow_id" '
+              (.workflow_id|tostring) == $id and .event == "workflow_run" and
+              .head_branch == "main" and .conclusion == "success"' <<< "$meta" >/dev/null
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name verified-staging --dir "$folder"
+            local image
+            image=$(jq -er '.ref' "$folder/image.json")
+            [[ "${image%@*}" == "ghcr.io/${GITHUB_REPOSITORY,,}" ]]
+            [[ "${image#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s\n' "$image"
+          }
+          image=$(get_ref "$RUN" staged)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == rollback ]]; then
+            previous=$(get_ref "$BASELINE" baseline)
+            [[ "$previous" != "$image" ]]
+            echo "baseline=$previous" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Deploy verified digest without rebuilding
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.refs.outputs.image }}
+          BASELINE: ${{ steps.refs.outputs.baseline }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull "$IMAGE"
+          if [[ -n "$BASELINE" ]]; then docker pull "$BASELINE"; fi
+          bash scripts/deploy.sh production "$IMAGE" "$BASELINE" "$MODE" | tee reports/production.txt
+          cp staged/image.json reports/candidate.json
+          if [[ -f baseline/image.json ]]; then cp baseline/image.json reports/baseline.json; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-evidence
+          path: reports/
+          if-no-files-found: error
