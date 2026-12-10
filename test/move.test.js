@@ -16,3 +16,9 @@ test('move | rejects a slot occupied by another booking', () => {
   assert.throws(() => service.move(id, 2000), /Slot occupied/);
 });
 
+test('move | keeps the booking when its own slot is requested', () => {
+  const service = new BookingService();
+  const booking = service.book('Anna', 1000);
+  assert.deepEqual(service.move(booking.id, 1000), booking);
+});
+
