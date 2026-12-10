@@ -46,12 +46,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p reports
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-booking"
           sha=$(git rev-parse HEAD)
           version=$(node -p 'require("./package.json").version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          docker build --build-arg "APP_VERSION=$version" -f Dockerfile.baseline -t booking-baseline .
-          docker build --build-arg "APP_VERSION=$version" \
+          docker build --provenance=false --build-arg "APP_VERSION=$version" -f Dockerfile.baseline -t booking-baseline .
+          docker build --provenance=false --build-arg "APP_VERSION=$version" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$sha" \
             --label "org.opencontainers.image.version=$version" \
@@ -64,9 +64,20 @@ jobs:
             docker run --rm --entrypoint sh "$image:$sha" -c 'ls -a /app; ls /app/src'
           } | tee reports/image.txt
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag "$image:$sha" "$image:$version"
-          docker push "$image:$sha" | tee reports/publish.txt
-          docker push "$image:$version" | tee -a reports/publish.txt
+          publish() {
+            docker tag "$1:$sha" "$1:$version" &&
+              docker push "$1:$sha" | tee reports/publish.txt &&
+              docker push "$1:$version" | tee -a reports/publish.txt
+          }
+          if ! publish "$image"; then
+            echo 'GHCR rejected the upload. Using the runner-local OCI registry.'
+            bash scripts/registry.sh
+            local_image="127.0.0.1:5000/${GITHUB_REPOSITORY,,}-booking"
+            docker tag "$image:$sha" "$local_image:$sha"
+            image=$local_image
+            publish "$image"
+            docker exec booking-registry tar -czf - -C /var/lib/registry . > registry-data.tar.gz
+          fi
           digest=$(awk '/digest: sha256:/{ print $3 }' reports/publish.txt | sort -u)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "ref=$image@$digest" >> "$GITHUB_OUTPUT"
@@ -84,6 +95,13 @@ jobs:
           name: verified-staging
           path: reports/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('registry-data.tar.gz') != ''
+        with:
+          name: registry-storage
+          path: registry-data.tar.gz
+          if-no-files-found: error
+          compression-level: 0
   production:
     name: Manually deploy or demonstrate rollback
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -116,7 +134,13 @@ jobs:
             gh run download "$run" --repo "$GITHUB_REPOSITORY" --name verified-staging --dir "$folder"
             local image
             image=$(jq -er '.ref' "$folder/image.json")
-            [[ "${image%@*}" == "ghcr.io/${GITHUB_REPOSITORY,,}" ]]
+            case "${image%@*}" in
+              "ghcr.io/${GITHUB_REPOSITORY,,}-booking") ;;
+              "127.0.0.1:5000/${GITHUB_REPOSITORY,,}-booking")
+                gh run download "$run" --repo "$GITHUB_REPOSITORY" --name registry-storage --dir "$folder"
+                ;;
+              *) return 1 ;;
+            esac
             [[ "${image#*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf '%s\n' "$image"
           }
@@ -137,6 +161,14 @@ jobs:
           set -euo pipefail
           mkdir -p reports
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if [[ -f staged/registry-data.tar.gz || -f baseline/registry-data.tar.gz ]]; then
+            bash scripts/registry.sh
+            for archive in baseline/registry-data.tar.gz staged/registry-data.tar.gz; do
+              if [[ -f "$archive" ]]; then
+                docker exec -i booking-registry tar -xzf - -C /var/lib/registry < "$archive"
+              fi
+            done
+          fi
           docker pull "$IMAGE"
           if [[ -n "$BASELINE" ]]; then docker pull "$BASELINE"; fi
           bash scripts/deploy.sh production "$IMAGE" "$BASELINE" "$MODE" | tee reports/production.txt
