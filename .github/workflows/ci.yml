@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 jobs:
-  checks:
-    name: Serial checks
+  static:
+    name: Static analysis
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +20,17 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci --offline --no-audit
       - run: node scripts/lint.mjs
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --offline --no-audit
       - name: Unit tests and coverage thresholds
         shell: bash
         run: |
@@ -40,6 +51,17 @@ jobs:
         with:
           name: test-and-coverage-${{ github.sha }}
           path: reports/
+  integration-security:
+    name: Integration and security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --offline --no-audit
       - name: Integration test
         run: |
           mkdir -p reports
@@ -56,7 +78,7 @@ jobs:
     name: CI quality gate
     runs-on: ubuntu-latest
     if: ${{ always() }}
-    needs: [checks]
+    needs: [static, unit, integration-security]
     steps:
       - name: Require all checks to pass
         env:
