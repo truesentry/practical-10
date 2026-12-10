@@ -22,3 +22,17 @@ test('integration | the file notifier persists the booking event as JSON', t => 
   new BookingService(new FileNotifier(path)).book('Anna', 1000);
   assert.equal(readFileSync(path, 'utf8'), JSON.stringify(expected) + '\n');
 });
+
+test('integration full | persists successful bookings in order and skips rejected requests', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'booking-full-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'notifications.jsonl');
+  const service = new BookingService(new FileNotifier(path));
+  service.book('Anna', 1000);
+  assert.throws(() => service.book('Oleh', 1000), /Slot occupied/);
+  const second = service.book('Oleh', 2000);
+  const entries = readFileSync(path, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(entries, [expected, {
+    type: 'booking.created', id: second.id, user: 'Oleh', slot: 2000
+  }]);
+});

@@ -63,9 +63,15 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci --offline --no-audit
       - name: Integration test
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           mkdir -p reports
-          node --test --test-name-pattern='^integration' test/notification.test.js | tee reports/integration.tap
+          pattern='^integration(?! full)'
+          if [[ "$EVENT_NAME" == push ]]; then
+            pattern='^integration'
+          fi
+          node --test --test-name-pattern="$pattern" test/notification.test.js | tee reports/integration.tap
         shell: bash
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
