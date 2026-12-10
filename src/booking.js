@@ -24,6 +24,12 @@ export class BookingService {
     booking.active = false;
   }
 
+  move(id, newSlot) {
+    const booking = this.#bookings.get(id);
+    booking.slot = newSlot;
+    return { ...booking };
+  }
+
   pay(id, charge) {
     this.#requireActive(id);
     const existing = this.#payments.get(id);
