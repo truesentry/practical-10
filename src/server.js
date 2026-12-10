@@ -52,7 +52,7 @@ const server = createServer(async (request, response) => {
       return response.end(`http_requests_total ${requests}\nhttp_errors_total ${errors}\n`);
     }
     if (path === '/offers' && await offersEnabled()) {
-      return json(200, { minutes: 90, costInKopecks: priceInKopecks(90, 12_000) });
+      return json(200, { minutes: 90, currency: 'UAH', costInKopecks: priceInKopecks(90, 12_000) });
     }
     return json(404, { error: 'Not found' });
   } catch {
